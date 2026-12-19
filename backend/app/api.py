@@ -699,6 +699,58 @@ async def admin_lookups(admin: User = Depends(require_admin), db: AsyncSession =
     return data
 
 
+@router.post("/admin/lookups/subcategories", dependencies=[Depends(csrf_protect)])
+async def admin_create_subcategory(
+    payload: LookupPayload,
+    category_id: int = Query(gt=0),
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    category = await db.get(ExpenseCategory, category_id)
+    if category is None:
+        raise HTTPException(status_code=404, detail="Parent type not found.")
+    row = ExpenseSubcategory(
+        name=payload.name, active=payload.active,
+        display_order=payload.display_order, category_id=category_id,
+    )
+    db.add(row)
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="A sub-category with that name already exists for this type.") from exc
+    return {"id": row.id, "name": row.name, "category_id": row.category_id, "active": row.active}
+
+
+@router.put("/admin/lookups/subcategories/{item_id}", dependencies=[Depends(csrf_protect)])
+async def admin_update_subcategory(
+    item_id: int,
+    payload: LookupPayload,
+    category_id: int = Query(gt=0),
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    row = await db.get(ExpenseSubcategory, item_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Sub-category not found.")
+    if await db.get(ExpenseCategory, category_id) is None:
+        raise HTTPException(status_code=404, detail="Parent type not found.")
+    if row.category_id != category_id:
+        used = await db.scalar(select(Expense.id).where(Expense.subcategory_id == row.id).limit(1))
+        if used is not None:
+            raise HTTPException(status_code=409, detail="The parent of a sub-category used by expenses cannot change.")
+    row.name = payload.name
+    row.active = payload.active
+    row.display_order = payload.display_order
+    row.category_id = category_id
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="A sub-category with that name already exists for this type.") from exc
+    return {"id": row.id, "name": row.name, "category_id": row.category_id, "active": row.active}
+
+
 @router.post("/admin/lookups/{kind}", dependencies=[Depends(csrf_protect)])
 async def admin_create_lookup(
     kind: str,
@@ -764,58 +816,6 @@ async def admin_update_lookup(
         await db.rollback()
         raise HTTPException(status_code=409, detail="A lookup with that name already exists.") from exc
     return {"id": row.id, "name": row.name, "active": row.active, "display_order": row.display_order}
-
-
-@router.post("/admin/lookups/subcategories", dependencies=[Depends(csrf_protect)])
-async def admin_create_subcategory(
-    payload: LookupPayload,
-    category_id: int = Query(gt=0),
-    admin: User = Depends(require_admin),
-    db: AsyncSession = Depends(get_db),
-):
-    category = await db.get(ExpenseCategory, category_id)
-    if category is None:
-        raise HTTPException(status_code=404, detail="Parent type not found.")
-    row = ExpenseSubcategory(
-        name=payload.name, active=payload.active,
-        display_order=payload.display_order, category_id=category_id,
-    )
-    db.add(row)
-    try:
-        await db.commit()
-    except IntegrityError as exc:
-        await db.rollback()
-        raise HTTPException(status_code=409, detail="A sub-category with that name already exists for this type.") from exc
-    return {"id": row.id, "name": row.name, "category_id": row.category_id, "active": row.active}
-
-
-@router.put("/admin/lookups/subcategories/{item_id}", dependencies=[Depends(csrf_protect)])
-async def admin_update_subcategory(
-    item_id: int,
-    payload: LookupPayload,
-    category_id: int = Query(gt=0),
-    admin: User = Depends(require_admin),
-    db: AsyncSession = Depends(get_db),
-):
-    row = await db.get(ExpenseSubcategory, item_id)
-    if row is None:
-        raise HTTPException(status_code=404, detail="Sub-category not found.")
-    if await db.get(ExpenseCategory, category_id) is None:
-        raise HTTPException(status_code=404, detail="Parent type not found.")
-    if row.category_id != category_id:
-        used = await db.scalar(select(Expense.id).where(Expense.subcategory_id == row.id).limit(1))
-        if used is not None:
-            raise HTTPException(status_code=409, detail="The parent of a sub-category used by expenses cannot change.")
-    row.name = payload.name
-    row.active = payload.active
-    row.display_order = payload.display_order
-    row.category_id = category_id
-    try:
-        await db.commit()
-    except IntegrityError as exc:
-        await db.rollback()
-        raise HTTPException(status_code=409, detail="A sub-category with that name already exists for this type.") from exc
-    return {"id": row.id, "name": row.name, "category_id": row.category_id, "active": row.active}
 
 
 @router.get("/admin/expenses")

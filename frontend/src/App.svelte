@@ -14,7 +14,7 @@
   type LookupData = { categories: Lookup[]; subcategories: Lookup[]; "payment-modes": Lookup[]; merchants: Lookup[] };
   type LookupKind = keyof LookupData;
 
-  const path = window.location.pathname;
+  let path = $state(window.location.pathname);
   const lookupSections: { kind: LookupKind; label: string }[] = [
     { kind: "subcategories", label: "Sub-categories" },
     { kind: "merchants", label: "Merchants" },
@@ -36,7 +36,7 @@
   let selectedMonth = $state(new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit" }).format(new Date()));
   let expenseDraft = $state<ExpenseDraft>({ amount: "", category_id: "", expense_date: "", subcategory_id: "", payment_mode_id: "", merchant_id: "" });
   let editingId = $state<number | null>(null);
-  let authMode = $state(path.includes("register") ? "register" : "login");
+  let authMode = $state(window.location.pathname.includes("register") ? "register" : "login");
   let familyStatus = $state<{ linked: boolean; request_status?: string | null; family_name?: string | null } | null>(null);
   let familyQuery = $state("");
   let families = $state<{ id: number; name: string }[]>([]);
@@ -47,6 +47,7 @@
   let selectedLookupKind = $state<LookupKind>("subcategories");
   let newLookup = $state({ kind: "subcategories", name: "", reporting_type: "EXPENSE", category_id: "" });
   let config = $state({ currency_symbol: "₹", currency: "INR", time_zone: "Asia/Kolkata", today: "" });
+  let initialized = false;
 
   async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
     const headers = new Headers(init.headers);
@@ -77,25 +78,32 @@
     error = reason instanceof Error ? reason.message : "Something went wrong. Please try again.";
   }
 
-  async function initialize() {
-    loading = true;
+  async function initialize(showLoading = true) {
+    if (showLoading) loading = true;
     error = "";
     try {
-      await refreshCsrf();
-      const current = await request<{ user: User | null }>("/api/auth/me");
-      user = current.user;
+      if (!initialized) {
+        await refreshCsrf();
+        const current = await request<{ user: User | null }>("/api/auth/me");
+        user = current.user;
+        if (user) {
+          const [loadedOptions, configuration] = await Promise.all([
+            request<Options>("/api/options"),
+            request<{ currency_symbol: string; currency: string; time_zone: string; today: string }>("/api/configuration")
+          ]);
+          options = loadedOptions;
+          config = configuration;
+          selectedMonth = new Intl.DateTimeFormat("en-CA", { timeZone: configuration.time_zone, year: "numeric", month: "2-digit" }).format(new Date()).slice(0, 7);
+        }
+      }
       if (user) {
-        const [loadedOptions, configuration] = await Promise.all([
-          request<Options>("/api/options"),
-          request<{ currency_symbol: string; currency: string; time_zone: string; today: string }>("/api/configuration")
-        ]);
-        options = loadedOptions;
-        config = configuration;
-        selectedMonth = new Intl.DateTimeFormat("en-CA", { timeZone: configuration.time_zone, year: "numeric", month: "2-digit" }).format(new Date()).slice(0, 7);
         if (!user.membership?.role) {
           if (path === "/admin" && (user.is_staff || user.is_superuser)) await loadAdmin();
           else await loadFamilyStatus();
         } else {
+          const loadedOptions = options;
+          const configuration = config;
+          if (!loadedOptions) throw new Error("Application options are unavailable.");
           if (!expenseDraft.category_id) {
             const firstExpense = loadedOptions.categories.find((category) => category.reporting_type === "EXPENSE");
             expenseDraft.category_id = firstExpense ? String(firstExpense.id) : "";
@@ -137,6 +145,7 @@
           if (path === "/family/link") window.location.replace("/");
         }
       }
+      initialized = true;
     } catch (reason) {
       reportError(reason);
     } finally {
@@ -175,6 +184,7 @@
     event.preventDefault();
     busy = true;
     error = "";
+    loading = true;
     const form = new FormData(event.currentTarget as HTMLFormElement);
     const payload = authMode === "register"
       ? {
@@ -187,8 +197,13 @@
       const result = await request<{ user: User }>(`/api/auth/${authMode}`, { method: "POST", body: JSON.stringify(payload) });
       user = result.user;
       await refreshCsrf();
-      window.location.href = user.is_staff || user.is_superuser ? "/admin" : user.membership ? "/" : "/family/link";
+      const destination = user.is_staff || user.is_superuser ? "/admin" : user.membership ? "/" : "/family/link";
+      history.pushState({}, "", destination);
+      path = destination;
+      initialized = false;
+      await initialize();
     } catch (reason) {
+      loading = false;
       reportError(reason);
     } finally {
       busy = false;
@@ -397,7 +412,32 @@
     if (path === "/family/dashboard") void loadFamilyReport().catch(reportError);
   }
 
-  onMount(() => { void initialize(); });
+  onMount(() => {
+    const handleClick = (event: MouseEvent) => {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      if (!(event.target instanceof Element)) return;
+      const anchor = event.target.closest("a");
+      if (!anchor || anchor.target || anchor.hasAttribute("download")) return;
+      const url = new URL(anchor.href);
+      if (url.origin !== window.location.origin || url.hash) return;
+      if (url.pathname === window.location.pathname && url.search === window.location.search) return;
+      event.preventDefault();
+      history.pushState({}, "", `${url.pathname}${url.search}`);
+      path = url.pathname;
+      void initialize(false).catch(reportError);
+    };
+    const handlePopState = () => {
+      path = window.location.pathname;
+      void initialize(false).catch(reportError);
+    };
+    window.addEventListener("click", handleClick);
+    window.addEventListener("popstate", handlePopState);
+    void initialize();
+    return () => {
+      window.removeEventListener("click", handleClick);
+      window.removeEventListener("popstate", handlePopState);
+    };
+  });
 </script>
 
 <svelte:head>
@@ -498,12 +538,13 @@
       <section class="page-heading"><p class="eyebrow">YOUR FINANCES</p><h1>My Dashboard</h1><p class="muted">Compare spending and savings across the month and today.</p></section>
       <label class="month-select">Reporting month<input type="month" bind:value={selectedMonth} onchange={monthChanged} /></label>
       {#if userReport}
+        {@const monthExpense = userReport.month_days.reduce((sum, day) => sum + Number(day.expense), 0)}
+        {@const monthSavings = userReport.month_days.reduce((sum, day) => sum + Number(day.savings), 0)}
         <div class="two-panels">
           <section class="panel"><h2>Monthly Expenses</h2><Charts showBars={false} showPie={true} currencySymbol={config.currency_symbol} slices={userReport.month_subcategories} /></section>
-          <section class="panel"><h2>Today's Expenses</h2><Charts showBars={false} showPie={true} currencySymbol={config.currency_symbol} slices={userReport.today_subcategories} /></section>
+          <section class="panel"><h2>Current Month: Savings vs Expenses</h2><Charts showBars={false} showPie={true} pieLabel="Current month savings and expenses totals" currencySymbol={config.currency_symbol} slices={[{ name: "Expenses", total: monthExpense.toFixed(2) }, { name: "Savings", total: monthSavings.toFixed(2) }]} /></section>
         </div>
         <section class="panel chart-panel dashboard-daily-chart"><h2>Daily Expense vs Savings</h2><Charts label="Monthly daily expense and savings grouped bars" currencySymbol={config.currency_symbol} days={userReport.month_days} /></section>
-        <section class="panel chart-panel"><h2>Today</h2><Charts label="Today's expense and savings totals" currencySymbol={config.currency_symbol} days={[{ date: userReport.today_date, ...userReport.today }]} /></section>
       {/if}
     {:else if path === "/record"}
       <section class="page-heading record-heading">
